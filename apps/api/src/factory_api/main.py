@@ -43,6 +43,7 @@ from factory_api.console_api import connected_key, default_target, principal, vi
 from factory_api.console_api import router as console_router
 from factory_api.oauth import router as oauth_router
 from factory_api.operations import router as operations_router
+from factory_api.operations import runtime as runtime_status
 
 
 class ApiSettings(BaseSettings):
@@ -134,6 +135,17 @@ async def create_request(body: RequestCreate, request: Request) -> FactoryReques
         connected = await database.get_state(connected_key(actor.id)) or {}
         if connected.get("kind") != "github" or connected.get("full_name") != body.target:
             raise HTTPException(status_code=403, detail="Select a granted GitHub repository first")
+    readiness = None
+    if settings.execution_mode == "live":
+        readiness = await runtime_status(request)
+        if not readiness["ready"]:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Execution runtime is not configured. Open Settings → Execution runtime "
+                    "and save an available T3 provider and model before submitting."
+                ),
+            )
     created = await database.create_request(body)
     from factory_pipeline.service import blank_state
 
@@ -146,6 +158,10 @@ async def create_request(body: RequestCreate, request: Request) -> FactoryReques
         else body.delivery_target
     )
     initial["execution_mode"] = settings.execution_mode
+    if readiness:
+        initial["runtime_snapshot"] = {
+            key: readiness[key] for key in ("provider", "model", "approval")
+        }
     if body.overrides:
         initial["overrides"] = body.overrides
         initial["overrides_applied"] = True

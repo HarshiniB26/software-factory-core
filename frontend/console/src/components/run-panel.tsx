@@ -28,6 +28,8 @@ export function RunPanel({ id, showTitle = false }: { id: string; showTitle?: bo
 
   useEffect(() => {
     let stop = false;
+    setView(null);
+    setError(null);
     async function poll() {
       try {
         const next = await api.view(id);

@@ -155,3 +155,48 @@ async def _read_sse(app: object, request_id: str) -> str:
     }
     await app(scope, receive, send)  # type: ignore[operator]
     return b"".join(chunks).decode()
+
+
+async def test_missing_live_runtime_is_rejected_before_creating_run(
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import factory_api.main as main_module
+
+    monkeypatch.setenv("FACTORY_EXECUTION_MODE", "live")
+
+    async def unavailable(_request: object) -> dict[str, object]:
+        return {"ready": False}
+
+    monkeypatch.setattr(main_module, "runtime_status", unavailable)
+    app = create_app(database, FakeOrchestrator())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        result = await client.post("/requests", json={"title": "Fix", "body": "Fix checkout"})
+    assert result.status_code == 409
+    assert "Settings" in result.json()["detail"]
+    assert await database.list_requests() == []
+
+
+async def test_live_request_freezes_validated_runtime_selection(
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import factory_api.main as main_module
+
+    monkeypatch.setenv("FACTORY_EXECUTION_MODE", "live")
+
+    async def available(_request: object) -> dict[str, object]:
+        return {"ready": True, "provider": "configured", "model": "tested", "approval": "high_risk"}
+
+    monkeypatch.setattr(main_module, "runtime_status", available)
+    app = create_app(database, FakeOrchestrator())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        result = await client.post("/requests", json={"title": "Fix", "body": "Fix checkout"})
+    assert result.status_code == 201
+    state = await database.get_state(f"run:{result.json()['id']}")
+    assert state is not None
+    assert state["runtime_snapshot"] == {
+        "provider": "configured",
+        "model": "tested",
+        "approval": "high_risk",
+    }
